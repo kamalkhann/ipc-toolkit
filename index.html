@@ -1,0 +1,214 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>IPC Toolkit</title>
+<style>
+:root{--brand:#0b7a5c;--ink:#1d2430;--muted:#667085;--line:#d9dee7;--bg:#f4f6f9;--bad:#b42318;--ok:#067647;--warn:#b54708}
+*{box-sizing:border-box}
+body{margin:0;font-family:system-ui,-apple-system,"Segoe UI",Roboto,Arial,sans-serif;color:var(--ink);background:var(--bg)}
+header.app{background:var(--brand);color:#fff;padding:12px 20px;display:flex;flex-wrap:wrap;align-items:center;gap:12px}
+header.app h1{font-size:18px;margin:0;font-weight:600}
+header.app small{opacity:.85}
+nav.tabs{display:flex;gap:6px;flex-wrap:wrap;padding:12px 16px 0;max-width:1300px;margin:auto}
+nav.tabs button{background:#fff;color:var(--ink);border:1px solid var(--line)}
+nav.tabs button.on{background:var(--brand);color:#fff;border-color:var(--brand)}
+main{max-width:1300px;margin:auto;padding:12px 16px 40px}
+.panel{background:#fff;border:1px solid var(--line);border-radius:8px;padding:14px;margin-bottom:14px}
+.panel h2{font-size:15px;margin:0 0 10px}
+.grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(180px,1fr));gap:4px 12px}
+label{display:block;font-size:12px;color:var(--muted);margin:6px 0 3px}
+input,select,textarea{width:100%;padding:7px 8px;border:1px solid var(--line);border-radius:6px;font:inherit;font-size:14px}
+button{background:var(--brand);color:#fff;border:0;border-radius:6px;padding:8px 12px;font:inherit;font-size:14px;cursor:pointer}
+button.ghost{background:#fff;color:var(--brand);border:1px solid var(--brand)}
+button.x{background:none;color:var(--bad);padding:2px 6px}
+.row{display:flex;gap:8px;flex-wrap:wrap;align-items:center;margin-top:10px}
+table{width:100%;border-collapse:collapse;font-size:13px}
+th,td{border-bottom:1px solid var(--line);padding:6px;text-align:left;vertical-align:top}
+th{background:#f3f6fa;font-weight:600}
+.kpis{display:flex;gap:10px;flex-wrap:wrap;margin-bottom:10px}
+.kpi{border:1px solid var(--line);border-radius:8px;padding:10px 14px;min-width:150px}
+.kpi b{display:block;font-size:22px}
+.kpi span{font-size:12px;color:var(--muted)}
+.good{color:var(--ok)}.mid{color:var(--warn)}.low{color:var(--bad)}
+.hint{font-size:12px;color:var(--muted)}
+.chk td:nth-child(n+2){width:60px;text-align:center}
+.bar{height:8px;background:#e9edf3;border-radius:4px;overflow:hidden;min-width:80px}
+.bar i{display:block;height:100%;background:var(--brand)}
+.printhead{display:none}
+@media print{
+  header.app,nav.tabs,.noprint,button{display:none!important}
+  body{background:#fff}
+  .panel{border:0;padding:0}
+  .printhead{display:block;border-bottom:3px solid var(--brand);margin-bottom:10px;padding-bottom:6px}
+  .printhead b{font-size:18px;color:var(--brand)}
+  @page{size:A4;margin:14mm}
+}
+</style>
+</head>
+<body>
+<header class="app">
+  <h1>IPC Toolkit</h1>
+  <small>Infection prevention &amp; control audits and surveillance · free and open source · data stays on this computer</small>
+</header>
+<nav class="tabs" id="tabs"></nav>
+<main>
+  <div class="printhead"><b id="phOrg"></b><div id="phSub" class="hint"></div></div>
+  <div id="view"></div>
+</main>
+
+<script>
+// ---------- helpers ----------
+const store={get(k,d){try{const v=localStorage.getItem('ipc_'+k);return v?JSON.parse(v):d}catch(e){return d}},
+             set(k,v){try{localStorage.setItem('ipc_'+k,JSON.stringify(v))}catch(e){}}};
+const $=id=>document.getElementById(id);
+const esc=s=>String(s??'').replace(/[&<>"]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
+const pct=(a,b)=>b?Math.round(a/b*1000)/10:null;
+const cls=p=>p==null?'':p>=85?'good':p>=60?'mid':'low';
+const showPct=p=>p==null?'–':`<span class="${cls(p)}">${p}%</span>`;
+const bar=p=>`<div class="bar"><i style="width:${p||0}%"></i></div>`;
+const rate=(n,d)=>d?(n/d*1000).toFixed(2):'–';
+function countBy(rows,k){const m={};rows.forEach(r=>{const v=r[k]||'(blank)';m[v]=(m[v]||0)+1});return m}
+function csvCell(s){s=String(s??'');return /[",\n]/.test(s)?'"'+s.replace(/"/g,'""')+'"':s}
+function download(name,text){const a=document.createElement('a');a.href=URL.createObjectURL(new Blob([text],{type:'text/csv'}));a.download=name;a.click()}
+const today=()=>new Date().toISOString().slice(0,10);
+
+let settings=store.get('settings',{org:'',color:'#0b7a5c',period:''});
+const inPeriod=r=>!settings.period||String(r.date||r.month||'').startsWith(settings.period);
+
+// ---------- registers (simple record lists) ----------
+const STAFF=['Doctor','Nurse','Allied health','Support / cleaning','Student','Other'];
+const MOMENTS=['1. Before touching a patient','2. Before a clean/aseptic procedure','3. After body fluid exposure risk','4. After touching a patient','5. After touching patient surroundings'];
+const REG={
+ hh:{title:'Hand hygiene observation',intro:'Record each hand hygiene opportunity you observe, using the WHO "5 Moments".',
+   fields:[['date','Date','date'],['ward','Ward / unit','text'],['staff','Staff category','select',STAFF],['moment','WHO moment','select',MOMENTS],['action','Action taken','select',['Hand rub','Hand wash','Missed']]],
+   summary(rows){const done=rows.filter(r=>r.action&&r.action!=='Missed').length;const p=pct(done,rows.length);
+     const by=k=>{const g={};rows.forEach(r=>{const v=r[k]||'(blank)';g[v]=g[v]||[0,0];g[v][1]++;if(r.action&&r.action!=='Missed')g[v][0]++});
+       return `<table><tr><th>${k=='moment'?'Moment':k=='staff'?'Staff category':'Ward'}</th><th>Opportunities</th><th>Compliant</th><th>Compliance</th><th></th></tr>${Object.entries(g).sort().map(([n,[a,b]])=>`<tr><td>${esc(n)}</td><td>${b}</td><td>${a}</td><td>${showPct(pct(a,b))}</td><td>${bar(pct(a,b))}</td></tr>`).join('')}</table>`};
+     return `<div class="kpis"><div class="kpi"><b>${rows.length}</b><span>Opportunities observed</span></div><div class="kpi"><b>${showPct(p)}</b><span>Overall compliance</span></div><div class="kpi"><b>${rows.length-done}</b><span>Missed</span></div></div>
+       <h3>By WHO moment</h3>${by('moment')}<h3>By staff category</h3>${by('staff')}<h3>By ward</h3>${by('ward')}`}},
+ hai:{title:'HAI surveillance',intro:'Log each healthcare-associated infection (HAI). Use a patient ID, not the patient\'s name. Enter device days on the next tab to get rates.',
+   fields:[['date','Date of onset','date'],['ward','Ward / unit','text'],['pid','Patient ID (no names)','text'],['type','Infection type','select',['CAUTI (urinary catheter)','CLABSI (central line)','VAP (ventilator)','SSI (surgical site)','Other']],['organism','Organism (if known)','text'],['mdro','Multidrug-resistant?','select',['No','Yes','Not tested']],['outcome','Outcome','select',['Recovered','Still admitted','Transferred','Died']]],
+   summary(rows){const dd=store.get('dd',[]).filter(inPeriod);const s=k=>dd.reduce((a,r)=>a+(+r[k]||0),0);const n=t=>rows.filter(r=>(r.type||'').startsWith(t)).length;
+     return `<div class="kpis"><div class="kpi"><b>${rows.length}</b><span>HAIs recorded</span></div><div class="kpi"><b>${rows.filter(r=>r.mdro=='Yes').length}</b><span>Multidrug-resistant</span></div></div>
+     <table><tr><th>Measure</th><th>Cases</th><th>Denominator</th><th>Rate per 1,000 days</th></tr>
+     <tr><td>All HAIs</td><td>${rows.length}</td><td>${s('pd')} patient days</td><td>${rate(rows.length,s('pd'))}</td></tr>
+     <tr><td>CAUTI</td><td>${n('CAUTI')}</td><td>${s('uc')} urinary catheter days</td><td>${rate(n('CAUTI'),s('uc'))}</td></tr>
+     <tr><td>CLABSI</td><td>${n('CLABSI')}</td><td>${s('cl')} central line days</td><td>${rate(n('CLABSI'),s('cl'))}</td></tr>
+     <tr><td>VAP</td><td>${n('VAP')}</td><td>${s('vd')} ventilator days</td><td>${rate(n('VAP'),s('vd'))}</td></tr></table>
+     <p class="hint">SSI rates need the number of operations, which is best tracked per procedure type. SSIs recorded: ${n('SSI')}.</p>
+     <h3>Organisms</h3><table><tr><th>Organism</th><th>Cases</th></tr>${Object.entries(countBy(rows,'organism')).map(([k,v])=>`<tr><td>${esc(k)}</td><td>${v}</td></tr>`).join('')}</table>`}},
+ dd:{title:'Device days',intro:'Once a month, enter the totals for each ward. These are the denominators for the HAI rates.',
+   fields:[['month','Month','month'],['ward','Ward / unit','text'],['pd','Patient days','number'],['uc','Urinary catheter days','number'],['cl','Central line days','number'],['vd','Ventilator days','number']],
+   summary(rows){const s=k=>rows.reduce((a,r)=>a+(+r[k]||0),0);const pd=s('pd');
+     return `<div class="kpis"><div class="kpi"><b>${pd}</b><span>Patient days</span></div><div class="kpi"><b>${pd?Math.round(s('uc')/pd*100):'–'}%</b><span>Catheter utilisation</span></div><div class="kpi"><b>${pd?Math.round(s('cl')/pd*100):'–'}%</b><span>Central line utilisation</span></div><div class="kpi"><b>${pd?Math.round(s('vd')/pd*100):'–'}%</b><span>Ventilator utilisation</span></div></div>`}},
+ sharps:{title:'Sharps & exposure injuries',intro:'Record every needle-stick, sharps or splash exposure. Use staff ID, not names.',
+   fields:[['date','Date','date'],['ward','Ward / unit','text'],['staff','Staff category','select',STAFF],['type','Exposure type','select',['Needle-stick','Cut by other sharp','Splash to eyes / mouth','Splash to broken skin','Other']],['device','Device involved','text'],['source','Source patient known?','select',['Yes','No']],['reported','Reported within 24 hours?','select',['Yes','No']],['pep','PEP / follow-up started?','select',['Yes','No','Not needed']]],
+   summary(rows){const r24=rows.filter(r=>r.reported=='Yes').length;
+     return `<div class="kpis"><div class="kpi"><b>${rows.length}</b><span>Exposures</span></div><div class="kpi"><b>${showPct(pct(r24,rows.length))}</b><span>Reported within 24 hours</span></div></div>
+     <table><tr><th>Exposure type</th><th>Count</th></tr>${Object.entries(countBy(rows,'type')).map(([k,v])=>`<tr><td>${esc(k)}</td><td>${v}</td></tr>`).join('')}</table>
+     <h3>By staff category</h3><table><tr><th>Staff</th><th>Count</th></tr>${Object.entries(countBy(rows,'staff')).map(([k,v])=>`<tr><td>${esc(k)}</td><td>${v}</td></tr>`).join('')}</table>`}}
+};
+
+// ---------- audit checklists ----------
+const CHECKLISTS={
+ 'Hand hygiene facilities':['Alcohol hand rub available at every point of care','Sinks have running water','Liquid soap available at every sink','Paper towels available (no shared cloth towels)','Dispensers working and not empty','Hand hygiene posters displayed','Staff bare below the elbows','No artificial nails or hand jewellery (except plain band)'],
+ 'Personal protective equipment (PPE)':['Gloves available in all sizes','Aprons / gowns available','Surgical masks available','N95 respirators available for airborne precautions','Eye protection / face shields available','Donning and doffing poster displayed','Gloves changed between patients','PPE removed before leaving the patient area'],
+ 'Environmental cleaning':['Cleaning schedule displayed and signed','High-touch surfaces cleaned at least daily','Correct disinfectant and dilution in use','Colour-coded cleaning equipment used','Mops and cloths washed and dried after use','Shared patient equipment cleaned between patients','Floors, beds and surfaces visibly clean','Spill kit available'],
+ 'Sharps and waste management':['Sharps containers at the point of use','Sharps containers less than three-quarters full','No recapping of needles observed','Waste segregated by colour code','Bins lidded and foot-operated','Waste storage area secure and labelled','Post-exposure (PEP) protocol displayed','Staff know how to report a sharps injury'],
+ 'Sterilisation and CSSD':['Instruments cleaned before sterilisation','Chemical indicator used with every load','Biological indicator test done at least weekly','Autoclave cycle log maintained','Sterile packs labelled with date and expiry','Sterile items stored clean, dry and off the floor','Clean and dirty areas separated, one-way flow','Staff wear PPE in the decontamination area'],
+ 'Isolation and standard precautions':['Isolation room or area available','Isolation sign on the door','PPE available outside the isolation room','Dedicated equipment for isolated patients','Respiratory hygiene / cough etiquette posters displayed','Used linen bagged at the bedside','Staff hepatitis B vaccination records kept','IPC policy manual available in the ward']
+};
+let draft=null;
+function auditView(){
+  const audits=store.get('audits',[]).filter(inPeriod);
+  if(!draft)draft={date:today(),ward:'',auditor:'',list:Object.keys(CHECKLISTS)[0],ans:{}};
+  const items=CHECKLISTS[draft.list];
+  const avg={};audits.forEach(a=>{const s=score(a);if(s!=null){avg[a.list]=avg[a.list]||[];avg[a.list].push(s)}});
+  return `<div class="panel noprint"><h2>New IPC audit</h2>
+   <div class="grid"><div><label>Date</label><input type="date" data-d="date" value="${esc(draft.date)}"></div>
+   <div><label>Ward / unit</label><input data-d="ward" value="${esc(draft.ward)}"></div>
+   <div><label>Auditor</label><input data-d="auditor" value="${esc(draft.auditor)}"></div>
+   <div><label>Checklist</label><select data-d="list">${Object.keys(CHECKLISTS).map(k=>`<option${k==draft.list?' selected':''}>${esc(k)}</option>`).join('')}</select></div></div>
+   <table class="chk" style="margin-top:10px"><tr><th>Standard</th><th>Yes</th><th>No</th><th>N/A</th></tr>
+   ${items.map((it,i)=>`<tr><td>${esc(it)}</td>${['Y','N','NA'].map(v=>`<td><input type="radio" name="q${i}" value="${v}" data-q="${i}"${draft.ans[i]==v?' checked':''} style="width:auto"></td>`).join('')}</tr>`).join('')}</table>
+   <div class="row"><b>Score: ${showPct(score(draft))}</b><button id="saveAudit">Save audit</button><button class="ghost" id="printAudit">Print this audit</button></div></div>
+   <div class="panel"><h2>Saved audits${settings.period?' ('+esc(settings.period)+')':''}</h2>
+   <table><tr><th>Checklist</th><th>Audits</th><th>Average score</th><th></th></tr>${Object.entries(avg).map(([k,v])=>{const p=Math.round(v.reduce((a,b)=>a+b,0)/v.length*10)/10;return `<tr><td>${esc(k)}</td><td>${v.length}</td><td>${showPct(p)}</td><td>${bar(p)}</td></tr>`}).join('')||'<tr><td class="hint" colspan="4">No audits yet.</td></tr>'}</table>
+   <h3>All audits</h3><table><tr><th>Date</th><th>Ward</th><th>Checklist</th><th>Auditor</th><th>Score</th><th>Gaps found</th><th class="noprint"></th></tr>
+   ${audits.map(a=>`<tr><td>${esc(a.date)}</td><td>${esc(a.ward)}</td><td>${esc(a.list)}</td><td>${esc(a.auditor)}</td><td>${showPct(score(a))}</td><td>${(CHECKLISTS[a.list]||[]).filter((_,i)=>a.ans[i]=='N').map(esc).join('; ')}</td><td class="noprint"><button class="x" data-del-audit="${a.id}">×</button></td></tr>`).join('')}</table>
+   <div class="row noprint"><button class="ghost" id="csvAudit">Export CSV</button></div></div>`;
+}
+function score(a){const v=Object.values(a.ans||{});const y=v.filter(x=>x=='Y').length,n=v.filter(x=>x=='N').length;return pct(y,y+n)}
+
+// ---------- generic register view ----------
+function regView(key){
+  const R=REG[key];const all=store.get(key,[]);const rows=all.filter(inPeriod);
+  return `<div class="panel noprint"><h2>${R.title}: add a record</h2><p class="hint">${esc(R.intro)}</p>
+   <div class="grid">${R.fields.map(([k,l,t,o])=>`<div><label>${esc(l)}</label>${t=='select'?`<select data-f="${k}"><option></option>${o.map(x=>`<option>${esc(x)}</option>`).join('')}</select>`:`<input data-f="${k}" type="${t}"${t=='number'?' min="0"':''}${t=='date'?` value="${today()}"`:''}>`}</div>`).join('')}</div>
+   <div class="row"><button id="addRow">Add record</button><span class="hint" id="msg"></span></div></div>
+   <div class="panel"><h2>${R.title}: summary${settings.period?' ('+esc(settings.period)+')':''}</h2>${R.summary(rows)}</div>
+   <div class="panel"><h2>Records (${rows.length})</h2><div style="overflow:auto"><table><tr>${R.fields.map(f=>`<th>${esc(f[1])}</th>`).join('')}<th class="noprint"></th></tr>
+   ${rows.slice().reverse().map(r=>`<tr>${R.fields.map(f=>`<td>${esc(r[f[0]])}</td>`).join('')}<td class="noprint"><button class="x" data-del="${r.id}">×</button></td></tr>`).join('')}</table></div>
+   <div class="row noprint"><button class="ghost" id="csv">Export CSV</button><label class="hint" style="margin:0"><input type="file" id="imp" accept=".csv" style="width:auto"> Import CSV</label></div></div>`;
+}
+function parseCsv(t){const rows=[];let r=[],c='',q=false;for(let i=0;i<t.length;i++){const ch=t[i];
+  if(q){if(ch=='"'&&t[i+1]=='"'){c+='"';i++}else if(ch=='"')q=false;else c+=ch}
+  else if(ch=='"')q=true;else if(ch==','){r.push(c);c=''}else if(ch=='\n'||ch=='\r'){if(ch=='\r'&&t[i+1]=='\n')i++;r.push(c);rows.push(r);r=[];c=''}else c+=ch}
+  if(c||r.length){r.push(c);rows.push(r)}return rows.filter(x=>x.some(v=>v.trim()))}
+
+// ---------- settings ----------
+function settingsView(){
+  return `<div class="panel"><h2>Settings</h2><div class="grid">
+   <div><label>Hospital / facility name</label><input data-s="org" value="${esc(settings.org)}"></div>
+   <div><label>Colour</label><input type="color" data-s="color" value="${esc(settings.color)}"></div></div>
+   <p class="hint">All records are stored only in this browser on this computer. Export CSV files regularly as a backup, and use the same computer and browser each time.</p>
+   <div class="row"><button class="ghost" id="backup">Download full backup (JSON)</button><label class="hint" style="margin:0"><input type="file" id="restore" accept=".json" style="width:auto"> Restore backup</label></div></div>
+   <div class="panel"><h2>About</h2><p>IPC Toolkit is free and open source (MIT licence). It is a working aid, not a replacement for your national IPC guidelines or your hospital's IPC committee. Check that definitions (for example of CAUTI, CLABSI and VAP) match the ones your hospital and regulator use.</p></div>`;
+}
+
+// ---------- shell ----------
+const TABS=[['hh','Hand hygiene'],['audit','IPC audits'],['hai','HAI surveillance'],['dd','Device days'],['sharps','Sharps injuries'],['settings','Settings']];
+let tab='hh';
+function draw(){
+  document.documentElement.style.setProperty('--brand',settings.color||'#0b7a5c');
+  $('tabs').innerHTML=TABS.map(([k,l])=>`<button data-t="${k}" class="${k==tab?'on':''}">${l}</button>`).join('')+
+    `<span style="margin-left:auto" class="noprint"><label style="display:inline;margin-right:6px">Period</label><input type="month" id="period" value="${esc(settings.period)}" style="width:auto"> <button class="ghost" id="allTime">All</button> <button id="print">Print report</button></span>`;
+  $('phOrg').textContent=settings.org||'IPC Report';
+  $('phSub').textContent=(TABS.find(t=>t[0]==tab)||[])[1]+' · '+(settings.period||'all records')+' · printed '+today();
+  $('view').innerHTML=tab=='audit'?auditView():tab=='settings'?settingsView():regView(tab);
+}
+document.addEventListener('click',ev=>{const t=ev.target;
+  if(t.dataset.t){tab=t.dataset.t;draw();return}
+  if(t.id=='print'){window.print();return}
+  if(t.id=='allTime'){settings.period='';store.set('settings',settings);draw();return}
+  if(t.id=='addRow'){const R=REG[tab];const r={id:Date.now()+Math.random().toString(36).slice(2,6)};
+    document.querySelectorAll('[data-f]').forEach(el=>r[el.dataset.f]=el.value.trim());
+    if(!R.fields.some(f=>f[2]!='date'&&f[2]!='month'&&r[f[0]])){$('msg').textContent='Fill in the record first.';return}
+    const all=store.get(tab,[]);all.push(r);store.set(tab,all);const keep={};R.fields.forEach(f=>{if(['date','month','ward'].includes(f[0]))keep[f[0]]=r[f[0]]});
+    draw();Object.entries(keep).forEach(([k,v])=>{const el=document.querySelector(`[data-f="${k}"]`);if(el)el.value=v});$('msg').textContent='Saved.';return}
+  if(t.dataset.del){if(!confirm('Delete this record?'))return;store.set(tab,store.get(tab,[]).filter(r=>r.id!=t.dataset.del));draw();return}
+  if(t.id=='csv'){const R=REG[tab];const rows=store.get(tab,[]).filter(inPeriod);download(tab+'.csv',[R.fields.map(f=>f[0]).join(',')].concat(rows.map(r=>R.fields.map(f=>csvCell(r[f[0]])).join(','))).join('\n'));return}
+  if(t.id=='saveAudit'){if(!Object.keys(draft.ans).length){alert('Answer at least one item first.');return}
+    const a=store.get('audits',[]);a.push({...draft,id:Date.now()+''});store.set('audits',a);draft={...draft,ans:{}};draw();return}
+  if(t.id=='printAudit'){window.print();return}
+  if(t.dataset.delAudit){if(!confirm('Delete this audit?'))return;store.set('audits',store.get('audits',[]).filter(a=>a.id!=t.dataset.delAudit));draw();return}
+  if(t.id=='csvAudit'){const rows=store.get('audits',[]).filter(inPeriod);download('ipc-audits.csv',['date,ward,auditor,checklist,score,gaps'].concat(rows.map(a=>[a.date,a.ward,a.auditor,a.list,score(a),(CHECKLISTS[a.list]||[]).filter((_,i)=>a.ans[i]=='N').join('; ')].map(csvCell).join(','))).join('\n'));return}
+  if(t.id=='backup'){const b={};['settings','hh','hai','dd','sharps','audits'].forEach(k=>b[k]=store.get(k,null));const a=document.createElement('a');a.href=URL.createObjectURL(new Blob([JSON.stringify(b,null,1)],{type:'application/json'}));a.download='ipc-backup-'+today()+'.json';a.click();return}
+});
+document.addEventListener('change',ev=>{const t=ev.target;
+  if(t.id=='period'){settings.period=t.value;store.set('settings',settings);draw();return}
+  if(t.dataset.s){settings[t.dataset.s]=t.value;store.set('settings',settings);draw();return}
+  if(t.dataset.d){draft[t.dataset.d]=t.value;if(t.dataset.d=='list')draft.ans={};draw();return}
+  if(t.dataset.q!==undefined){draft.ans[t.dataset.q]=t.value;draw();return}
+  if(t.id=='imp'&&t.files[0]){const R=REG[tab];t.files[0].text().then(txt=>{const rows=parseCsv(txt);const head=rows.shift().map(h=>h.trim().toLowerCase());
+    const all=store.get(tab,[]);rows.forEach((r,i)=>{const o={id:Date.now()+'-'+i};R.fields.forEach(f=>{const j=head.indexOf(f[0].toLowerCase());o[f[0]]=j>=0?(r[j]||'').trim():''});all.push(o)});
+    store.set(tab,all);draw();alert(rows.length+' records imported')});return}
+  if(t.id=='restore'&&t.files[0]){t.files[0].text().then(txt=>{try{const b=JSON.parse(txt);Object.entries(b).forEach(([k,v])=>{if(v!=null)store.set(k,v)});settings=store.get('settings',settings);draw();alert('Backup restored')}catch(e){alert('That file is not a valid backup')}});return}
+});
+document.addEventListener('input',ev=>{const t=ev.target;if(t.dataset.d&&t.tagName=='INPUT'&&t.type!='date')draft[t.dataset.d]=t.value});
+draw();
+</script>
+</body>
+</html>
